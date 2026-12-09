@@ -21,6 +21,14 @@ const state = {
   renderedPos: new Map(),
   replayFrames: null,
   stepIndex: 0,
+  // Narration: a listener is a single browser identity bound to one seat.
+  listenerId: `listener-${Math.random().toString(36).slice(2, 9)}`,
+  seatId: null,
+  boardId: null,
+  narrationQueue: [],
+  speaking: false,
+  lastCaptionId: null,
+  captionSeq: 0,
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -518,9 +526,247 @@ async function runMatrix() {
   }
 }
 
+// ---- Listener seats / caption narration / verbatim replay ----------------
+
+const speech = {
+  synth: typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null,
+};
+
+const DEMO_CAPTION =
+  '图注：调用工具 playDemo 播报，正文写着"把圆移到左边"，' +
+  '{"action":"move","target":"circle","dx":-160,"dy":0,"pendingId":"pending-1"} 结构参数不外播。';
+
+function renderQueue() {
+  const box = $('narration-queue');
+  box.innerHTML = '';
+  if (!state.seatId) {
+    const ph = document.createElement('div');
+    ph.textContent = '尚未坐到席位：不会收到任何图注。';
+    box.append(ph);
+    return;
+  }
+  if (state.narrationQueue.length === 0) {
+    const ph = document.createElement('div');
+    ph.textContent = '队列空闲，等待该画板到齐的图注。';
+    box.append(ph);
+    return;
+  }
+  for (const item of state.narrationQueue) {
+    const row = document.createElement('div');
+    row.className = `nq-item${item.speaking ? ' speaking' : ''}`;
+    row.textContent = `${item.speaking ? '正在播报' : '排队中'} · ${item.captionId} · ${item.script.slice(0, 24)}${item.script.length > 24 ? '…' : ''}`;
+    box.append(row);
+  }
+}
+
+function setSeatLabel() {
+  $('seat-label').textContent = state.seatId
+    ? `席位 ${state.seatId} · 画板 ${state.boardId}`
+    : '尚未选择席位';
+}
+
+async function joinSeat() {
+  const seatId = $('seat-select').value;
+  if (!seatId) {
+    log('请先选择一个听众席位', 'warn');
+    return;
+  }
+  // Selecting a new seat synchronously disconnects the previous one on the
+  // server: its queue is dropped and its id invalidated before the new seat
+  // exists. Local speech is cancelled for the same reason.
+  if (speech.synth) speech.synth.cancel();
+  state.speaking = false;
+  state.narrationQueue = [];
+  const data = await api('/api/seat/select', { method: 'POST', body: { listenerId: state.listenerId, seatId } });
+  state.seatId = data.seatId;
+  state.boardId = data.boardId;
+  state.lastCaptionId = null;
+  setSeatLabel();
+  renderQueue();
+  $('narration-status').textContent = `已坐到 ${data.seatId}（画板 ${data.boardId}）：只播报本画板已到齐且引语闭合的图注。`;
+  log(`听众 ${state.listenerId} 坐到席位 ${data.seatId}（画板 ${data.boardId}）；上一位听众已被断开`, 'primary');
+  // Captions that completed before we joined were re-delivered server-side and
+  // registered on this fresh session; queue them locally now.
+  if (data.backfilled && data.backfilled.length > 0) {
+    const board = await api(`/api/board?boardId=${encodeURIComponent(data.boardId)}`);
+    for (const c of board.board.captions) {
+      if (c.visible && data.backfilled.some((r) => (typeof r === 'string' ? r === c.captionId : r.captionId === c.captionId))) {
+        enqueueNarration(c.captionId, c.spoken);
+      }
+    }
+  }
+}
+
+async function leaveSeat() {
+  if (!state.seatId) return;
+  if (speech.synth) speech.synth.cancel();
+  state.speaking = false;
+  state.narrationQueue = [];
+  await api('/api/seat/leave', { method: 'POST', body: { listenerId: state.listenerId } });
+  const left = state.seatId;
+  state.seatId = null;
+  state.boardId = null;
+  setSeatLabel();
+  renderQueue();
+  $('narration-status').textContent = '已离开席位：不再接收任何图注。';
+  log(`听众已离开席位 ${left}，队列已清空`, '');
+}
+
+function enqueueNarration(captionId, script) {
+  if (!state.seatId) return;
+  state.narrationQueue.push({ captionId, script, speaking: false });
+  state.lastCaptionId = captionId;
+  renderQueue();
+  pumpNarration();
+}
+
+// Speak queued captions one at a time. Only the exact reading script (with
+// operation parameters already stripped server-side) is ever spoken.
+function pumpNarration() {
+  if (state.speaking || state.narrationQueue.length === 0) return;
+  const item = state.narrationQueue[0];
+  item.speaking = true;
+  state.speaking = true;
+  renderQueue();
+  log(`开始播报图注 ${item.captionId}：${item.script.slice(0, 32)}${item.script.length > 32 ? '…' : ''}`, 'ok');
+
+  const finish = () => {
+    state.narrationQueue.shift();
+    state.speaking = false;
+    renderQueue();
+    pumpNarration();
+  };
+
+  if (!speech.synth) {
+    // No voice engine (e.g. headless): keep the queue flowing so the flow can
+    // still be inspected, and say so.
+    log('当前环境无语音引擎，仅模拟队列推进（不实际发声）', 'warn');
+    setTimeout(finish, Math.min(2500, Math.max(700, item.script.length * 40)));
+    return;
+  }
+  const utter = new SpeechSynthesisUtterance(item.script);
+  utter.lang = 'zh-CN';
+  utter.rate = 1;
+  utter.onend = finish;
+  utter.onerror = (ev) => {
+    log(`播报引擎报错：${ev.error || 'unknown'}（继续下一条）`, 'warn');
+    finish();
+  };
+  speech.synth.speak(utter);
+}
+
+async function deliverCaption(mode) {
+  if (!state.seatId) {
+    log('请先坐到席位，才能接收图注', 'warn');
+    return;
+  }
+  const captionIdInput = $('caption-id');
+  const baseId = captionIdInput.value.trim() || 'caption-1';
+  state.captionSeq += 1;
+  const captionId = `${baseId}-${state.captionSeq}`;
+  const boardId = state.boardId;
+  $('narration-status').textContent = `正在以「${mode === 'bytes' ? '单字节小包' : '整包'}」送达图注 ${captionId} …`;
+
+  // Start with a half-open registration to show the "not until complete" rule.
+  if (mode === 'bytes') {
+    // Feed one UTF-16 unit per call; a quoted sentence only appears after its
+    // closing delimiter arrives, so nothing is spoken mid-stream.
+    for (let i = 0; i < DEMO_CAPTION.length; i += 1) {
+      await api('/api/caption/chunk', { method: 'POST', body: { boardId, captionId, chunk: DEMO_CAPTION[i] } });
+    }
+  } else {
+    await api('/api/caption/chunk', { method: 'POST', body: { boardId, captionId, chunk: DEMO_CAPTION } });
+  }
+  const finished = await api('/api/caption/finish', { method: 'POST', body: { boardId, captionId } });
+  const caption = finished.caption;
+  if (!caption.visible) {
+    $('narration-status').textContent = `图注 ${captionId} 未到齐或引语未闭合，已扣下不播报。`;
+    log(`图注 ${captionId} 被扣下（unbalanced），未进入音轨`, 'warn');
+    return;
+  }
+  const delivered = finished.delivered.length > 0;
+  $('narration-status').textContent = delivered
+    ? `图注 ${captionId} 已到齐：朗读稿 ${caption.spoken.length} 字符，操作参数已剥离，开始播报。`
+    : `图注 ${captionId} 已到齐，但当前席位不在该画板，未送达。`;
+  if (delivered) {
+    enqueueNarration(captionId, caption.spoken);
+    log(`图注 ${captionId} 送达本席位（${caption.spoken.length} 字符，参数已剥离）`, 'ok');
+  }
+}
+
+async function replayVerbatim() {
+  if (!state.seatId || !state.lastCaptionId) {
+    log('请先接收一条图注，再进行逐字回听', 'warn');
+    return;
+  }
+  const out = $('verbatim-out');
+  try {
+    const data = await api('/api/narration/replay', {
+      method: 'POST',
+      body: { listenerId: state.listenerId, captionId: state.lastCaptionId },
+    });
+    const audit = data.audit;
+    out.innerHTML = '';
+    const head = document.createElement('div');
+    head.textContent =
+      `逐字回听 ${audit.captionId} · ${audit.charCount} 音素帧 · 与朗读稿逐字一致=${audit.matchesScript} · 引语完整=${audit.quotedIntact}`;
+    head.style.fontWeight = '700';
+    out.append(head);
+    const line = document.createElement('div');
+    let liveSpan = null;
+    for (const frame of audit.frames) {
+      if (frame.kind === 'elided') {
+        const mark = document.createElement('span');
+        mark.className = 'vf-elided';
+        mark.textContent = '〔内部参数已剥离〕';
+        line.append(mark);
+        continue;
+      }
+      const span = document.createElement('span');
+      span.className = 'vf-char';
+      span.textContent = frame.text;
+      line.append(span);
+      liveSpan = span;
+    }
+    out.append(line);
+    log(`逐字回听 ${audit.captionId}：${audit.charCount} 帧，逐字一致=${audit.matchesScript}，引语完整=${audit.quotedIntact}`, 'ok');
+
+    // Animate one character at a time so every spoken character can be traced.
+    let i = 0;
+    const chars = [...line.querySelectorAll('.vf-char')];
+    const tick = () => {
+      if (i >= chars.length) {
+        if (liveSpan) liveSpan.classList.remove('live');
+        return;
+      }
+      chars[i].classList.add('live');
+      i += 1;
+      setTimeout(tick, 45);
+    };
+    tick();
+  } catch (err) {
+    out.textContent = `逐字回听失败：${err.message}`;
+    log(`逐字回听失败：${err.message}`, 'warn');
+  }
+}
+
+function wireNarration() {
+  $('btn-seat-join').addEventListener('click', () => joinSeat().catch((e) => log(`坐席失败：${e.message}`, 'warn')));
+  $('btn-seat-leave').addEventListener('click', () => leaveSeat().catch((e) => log(`离开席位失败：${e.message}`, 'warn')));
+  $('btn-caption-burst').addEventListener('click', () => deliverCaption('burst').catch((e) => log(`图注送达失败：${e.message}`, 'warn')));
+  $('btn-caption-bytes').addEventListener('click', () => deliverCaption('bytes').catch((e) => log(`图注送达失败：${e.message}`, 'warn')));
+  $('btn-verbatim').addEventListener('click', () => replayVerbatim());
+  $('seat-select').addEventListener('change', () => {
+    $('narration-status').textContent = '选择席位后点击“坐到该席位”；切换会断开当前听众。';
+  });
+  renderQueue();
+  setSeatLabel();
+}
+
 // ---- Wiring --------------------------------------------------------------
 
 function wire() {
+  wireNarration();
   $('btn-play-demo').addEventListener('click', playDemo);
   $('btn-run-matrix').addEventListener('click', runMatrix);
   $('btn-send-call').addEventListener('click', () => submitCall(currentCall(), '动作通道'));

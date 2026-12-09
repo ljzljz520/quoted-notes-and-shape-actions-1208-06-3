@@ -9,6 +9,7 @@
     "test": "node --test test/*.test.mjs",
     "verify": "node scripts/verify.mjs",
     "bench": "node scripts/bench-throughput.mjs",
+    "bench:narration": "node scripts/bench-narration.mjs",
     "gen:fixture": "node scripts/generate-fixture.mjs"
   },
   "engines": {

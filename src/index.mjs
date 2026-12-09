@@ -4,7 +4,8 @@ export {
   scanChunks,
   equivalentToReference,
   decodeRun,
-  QUOTE_KINDS,
+  KIND,
+  KIND_NAME,
 } from './quote-stream.mjs';
 export {
   runQuoteMatrix,
@@ -31,6 +32,9 @@ export {
   checkCanonicalScenario,
   checkHalfQuoteStallWithManualClock,
   checkHalfQuoteStallRealTimers,
+  checkCaptionNarration,
+  checkListenerSeats,
+  checkNarrationStress,
   benchmarkThroughput,
   CANONICAL_NOTE,
   CANONICAL_SENTENCE,
@@ -39,3 +43,25 @@ export {
   THROUGHPUT_MIN_MIB_PER_S,
   MiB,
 } from './selfcheck.mjs';
+export {
+  analyzeCaption,
+  readingScript,
+  isOperationPayload,
+  CaptionRegistry,
+} from './narration.mjs';
+export {
+  NarratorHub,
+  SeatSession,
+  percentileSummary,
+  SEAT_CLOSED,
+} from './listener-hub.mjs';
+export {
+  runStressScenario,
+  alternatePackets,
+  stressCaptionText,
+  STRESS_LISTENERS,
+  STRESS_DURATION_MS,
+  STRESS_P95_LIMIT_MS,
+  STRESS_INTERNAL_PARAMS,
+} from './listener-stress.mjs';
+export { benchmarkNarrationSustainability } from './narration-bench.mjs';

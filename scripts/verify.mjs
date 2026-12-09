@@ -35,4 +35,24 @@ line(
     `over ${(t.bytes / 1024 / 1024).toFixed(1)} MiB (limit ${6} MiB/s, chunk=${t.chunkChars} chars)`,
 );
 
+const n = report.captionNarration;
+line(
+  'caption narration',
+  `${n.scriptChars} spoken chars; ${n.elidedOps} operation payload(s) elided; tool name kept; ` +
+    `quoted sentence spoken from first to last char; half-open quote withheld; verbatim replay ${n.replayChars} chars`,
+);
+const s = report.listenerSeats;
+line(
+  'listener seats',
+  `seat-local captions only; draft withheld=${s.draftWithheld}; seat switch clean=${s.switchedCleanly}; ` +
+    `cross-board leak=${s.crossBoardLeak}; closed session refused=${s.disqualificationHonoured}`,
+);
+const k = report.narrationStress;
+line(
+  '24-listener narration stress',
+  `${k.listeners} listeners, ${(k.durationMs / 60000).toFixed(0)} min, ${k.deliveries} captions, ` +
+    `packet plans ${k.layouts.join('/')}; last-char-to-first-sound P95=${k.latencyP95}ms (< ${k.latencyLimitMs}ms); ` +
+    `single-core utilisation ${(k.sustainability.utilisation * 100).toFixed(3)}%`,
+);
+
 console.log(`\nAll checks passed in ${((Date.now() - started) / 1000).toFixed(2)}s.\n`);

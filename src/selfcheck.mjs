@@ -15,9 +15,133 @@ import {
 
 export { CANONICAL_NOTE, CANONICAL_SENTENCE, HALF_QUOTE_PREFIX, HALF_QUOTE_REST };
 
+import { CaptionRegistry, analyzeCaption } from './narration.mjs';
+import { NarratorHub, SEAT_CLOSED } from './listener-hub.mjs';
+import { runStressScenario, STRESS_INTERNAL_PARAMS } from './listener-stress.mjs';
+import { benchmarkNarrationSustainability } from './narration-bench.mjs';
+
 export const MiB = 1024 * 1024;
 export const THROUGHPUT_MIN_MIB_PER_S = 6;
 export const STALL_DELAY_MS = 2000;
+
+// Caption narration: prose and tool names verbatim, internal operation
+// parameters stripped, quoted speech intact from first to last character.
+export function narrationCaption(params = STRESS_INTERNAL_PARAMS) {
+  return `图注：调用工具 playDemo 播报正文，写着"把圆移到左边"，${params} 结束。`;
+}
+
+export function checkCaptionNarration() {
+  const raw = narrationCaption();
+  const expected = raw.replace(STRESS_INTERNAL_PARAMS, '');
+  const analysis = analyzeCaption(raw);
+  if (!analysis.balanced) throw new Error('caption should compile as balanced');
+  if (analysis.spoken !== expected) {
+    throw new Error(`narration mismatch:\n got ${JSON.stringify(analysis.spoken)}\n want ${JSON.stringify(expected)}`);
+  }
+  for (const leak of ['"action"', '"dx"', 'pendingId', '"target"', '"dy"']) {
+    if (analysis.spoken.includes(leak)) throw new Error(`internal parameter ${leak} leaked into narration`);
+  }
+  if (!analysis.spoken.includes('playDemo')) throw new Error('tool name must be spoken verbatim');
+  if (!analysis.spoken.includes('"把圆移到左边"')) throw new Error('quoted sentence must be spoken with its delimiters');
+
+  // An unfinished quote is never spoken, even its already-closed prefix.
+  const half = analyzeCaption('图注写着"把圆移到左边');
+  if (half.balanced || half.withheld !== true || half.spoken !== '') {
+    throw new Error('half-open quote must be withheld entirely');
+  }
+
+  // Narrated characters replay one by one; the flattened frames equal the
+  // script exactly, so an examiner can verify every character of a quote.
+  const registry = new CaptionRegistry();
+  const hub = new NarratorHub({ registry, now: () => 0 });
+  hub.defineSeat('narr-seat', 'narr-board');
+  const session = hub.selectSeat('narr-listener', 'narr-seat');
+  registry.pushChunk('narr-board', 'narr-cap', raw, 1);
+  registry.finishCaption('narr-board', 'narr-cap', 2);
+  hub.deliver('narr-board', 'narr-cap');
+  session.poll(3);
+  const audit = session.auditVerbatim('narr-cap');
+  if (!audit.matchesScript) throw new Error('verbatim replay does not reconstruct the script');
+  if (!audit.quotedIntact) throw new Error('an elided span contained quote marks');
+  if (audit.charCount !== [...expected].length) throw new Error('verbatim replay lost characters');
+
+  return {
+    scriptChars: [...expected].length,
+    elidedOps: analysis.elidedOps,
+    toolNameKept: true,
+    quoteIntact: true,
+    halfQuoteWithheld: true,
+    replayChars: audit.charCount,
+  };
+}
+
+// Listener seats: only finished, balanced captions on the selected board, and
+// a hard disconnect across a seat switch with no draft leak-through.
+export function checkListenerSeats() {
+  const registry = new CaptionRegistry();
+  let now = 0;
+  const hub = new NarratorHub({ registry, now: () => now });
+  hub.defineSeat('seat-A', 'board-A');
+  hub.defineSeat('seat-B', 'board-B');
+
+  registry.pushChunk('board-A', 'cap-A', 'A 板图注："把圆移到左边"', 1);
+  registry.finishCaption('board-A', 'cap-A', 2);
+  registry.pushChunk('board-A', 'draft-A', '私稿：写着"还没写完', 3); // never finished
+  registry.pushChunk('board-B', 'cap-B', 'B 板图注：只属于 B 板。', 4);
+  registry.finishCaption('board-B', 'cap-B', 5);
+
+  const alice = hub.selectSeat('alice', 'seat-A');
+  hub.deliverVisible('board-A');
+  now += 1;
+  alice.poll(now);
+  if (alice.received.length !== 1 || alice.received[0].captionId !== 'cap-A') {
+    throw new Error("seat A listener must receive exactly its board's finished caption");
+  }
+  if (alice.received.some((r) => r.captionId === 'draft-A')) throw new Error('unfinished draft was announced');
+
+  // Switch seats: the old session must be closed and its id invalid.
+  const oldSummary = alice.summary();
+  const bobOld = hub.selectSeat('bob', 'seat-B');
+  hub.deliverVisible('board-B');
+  now += 1;
+  bobOld.poll(now);
+  const bobNew = hub.selectSeat('bob', 'seat-A');
+  if (bobOld.alive) throw new Error('old seat session stayed alive after switch');
+  let refused = false;
+  try { bobOld.replayVerbatim('cap-B'); } catch (err) { refused = err.code === SEAT_CLOSED; }
+  if (!refused) throw new Error('closed session did not refuse replay');
+  hub.deliverVisible('board-A');
+  if (bobNew.received.some((r) => r.captionId === 'cap-B')) throw new Error('seat switch leaked the previous board');
+  if (!bobNew.received.some((r) => r.captionId === 'cap-A')) throw new Error('new seat did not receive its own board caption');
+
+  // Hard disconnect: queue dropped, session invalid.
+  hub.disconnect('alice');
+  if (alice.alive || alice.poll() !== null) throw new Error('disconnected session still active');
+
+  return {
+    seatACaptions: oldSummary.received,
+    switchedCleanly: true,
+    draftWithheld: true,
+    crossBoardLeak: false,
+    disqualificationHonoured: refused,
+  };
+}
+
+// 24 listeners, 10 simulated minutes, alternating byte/burst packet plans;
+// P95 last-character-to-first-sound must stay under 180ms.
+export function checkNarrationStress(options = {}) {
+  const report = runStressScenario(options);
+  if (!report.p95Pass) {
+    throw new Error(`narration P95 ${report.latencyP95}ms exceeds ${report.latencyLimitMs}ms`);
+  }
+  if (report.listeners !== 24) throw new Error(`expected 24 listeners, got ${report.listeners}`);
+  if (report.deliveries < 1) throw new Error('stress scenario delivered no captions');
+  const sustainability = benchmarkNarrationSustainability();
+  if (!sustainability.sustainable) {
+    throw new Error(`narration pipeline is not sustainable: utilisation ${sustainability.utilisation}`);
+  }
+  return { ...report, sustainability };
+}
 
 export function checkQuoteMatrix() {
   const groups = generateQuoteGroups();
@@ -225,6 +349,9 @@ export async function runAllChecks({ includeRealTimerStall = true } = {}) {
   report.scenario = checkCanonicalScenario();
   report.manualStall = checkHalfQuoteStallWithManualClock();
   if (includeRealTimerStall) report.realStall = await checkHalfQuoteStallRealTimers();
+  report.captionNarration = checkCaptionNarration();
+  report.listenerSeats = checkListenerSeats();
+  report.narrationStress = checkNarrationStress();
   report.throughput = benchmarkThroughput();
   if (!report.throughput.meetsRequirement || !report.throughput.scannerMeetsRequirement) {
     throw new Error(

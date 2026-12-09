@@ -104,6 +104,35 @@
       <ol class="history-list" id="history-list">
         <li class="empty">尚无已确认的图形移动。</li>
       </ol>
+      <div class="seat-block">
+        <div class="card-head"><h2>听众席图注播报</h2><span class="hint" id="seat-label">尚未选择席位</span></div>
+        <div class="seat-panel">
+          <div class="seat-row">
+            <label>听众席位
+              <select id="seat-select">
+                <option value="">选择席位…</option>
+                <option value="seat-board-main">主白板（board-main）</option>
+                <option value="seat-board-alt">副白板（board-alt）</option>
+              </select>
+            </label>
+            <button class="btn btn-primary btn-small" id="btn-seat-join" type="button">坐到该席位</button>
+            <button class="btn btn-small" id="btn-seat-leave" type="button">离开席位</button>
+          </div>
+          <div class="seat-row">
+            <label>图注编号
+              <input id="caption-id" type="text" value="caption-1" />
+            </label>
+            <button class="btn btn-small" id="btn-caption-burst" type="button">整包到达</button>
+            <button class="btn btn-small" id="btn-caption-bytes" type="button">单字节小包到达</button>
+          </div>
+          <p class="hint" id="narration-status">选一个席位后，只有该画板上“已到齐且引语闭合”的图注才会被播报；切换席位会立即断开上一位听众。</p>
+          <div class="narration-queue" id="narration-queue" aria-live="polite"></div>
+          <div class="verbatim-panel">
+            <button class="btn btn-small" id="btn-verbatim" type="button">逐字回听最近图注</button>
+            <div class="verbatim-out" id="verbatim-out">逐字回听帧将显示在这里。</div>
+          </div>
+        </div>
+      </div>
       <div class="event-log">
         <h3>事件流</h3>
         <ul id="event-log"></ul>

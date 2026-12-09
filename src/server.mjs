@@ -11,6 +11,8 @@ import { WhiteboardEditor } from './editor.mjs';
 import { runQuoteMatrix } from './quote-matrix.mjs';
 import { generateQuoteGroups } from './quote-groups.mjs';
 import { analyzeWhole, scanChunks, equivalentToReference } from './quote-stream.mjs';
+import { CaptionRegistry, analyzeCaption } from './narration.mjs';
+import { NarratorHub, percentileSummary } from './listener-hub.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = resolve(here, '..', 'public');
@@ -85,6 +87,12 @@ async function serveStatic(res, urlPath) {
 }
 
 export function createServer(session = new WhiteboardEditor()) {
+  const registry = new CaptionRegistry();
+  const hub = new NarratorHub({ registry });
+  // One seat per whiteboard. The default board doubles as the editor's board.
+  const BOARD_IDS = ['board-main', 'board-alt'];
+  for (const boardId of BOARD_IDS) hub.defineSeat(`seat-${boardId}`, boardId);
+
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = url.pathname;
@@ -115,6 +123,22 @@ export function createServer(session = new WhiteboardEditor()) {
 
       if (pathname === '/api/quote-groups' && req.method === 'GET') {
         sendJson(res, 200, { ok: true, count: 400, groups: generateQuoteGroups() });
+        return;
+      }
+
+      if (pathname === '/api/seats' && req.method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          seats: [...hub.seats.values()],
+          listeners: [...hub.listeners.values()].map((s) => s.summary()),
+          latency: percentileSummary(hub.aggregateLatencies()),
+        });
+        return;
+      }
+
+      if (pathname === '/api/board' && req.method === 'GET') {
+        const boardId = url.searchParams.get('boardId') || 'board-main';
+        sendJson(res, 200, { ok: true, board: registry.boardSnapshot(boardId) });
         return;
       }
 
@@ -183,6 +207,70 @@ export function createServer(session = new WhiteboardEditor()) {
             reference: analyzeWhole(sentence),
             streamed: scanChunks(chunks),
           });
+          return;
+        }
+
+        if (pathname === '/api/caption/chunk') {
+          const boardId = body.boardId || 'board-main';
+          const captionId = body.captionId || 'caption-1';
+          if (typeof body.chunk !== 'string') throw new Error('body.chunk must be a string');
+          const delta = registry.pushChunk(boardId, captionId, body.chunk, Date.now());
+          sendJson(res, 200, { ok: true, ...delta });
+          return;
+        }
+
+        if (pathname === '/api/caption/finish') {
+          const boardId = body.boardId || 'board-main';
+          const captionId = body.captionId || 'caption-1';
+          const caption = registry.finishCaption(boardId, captionId, Date.now());
+          // A finished, balanced caption is announced to every listener seated
+          // on this board; an unbalanced one stays invisible.
+          const receipt = caption.visible ? hub.deliver(boardId, captionId) : { delivered: [], refused: 'caption withheld' };
+          sendJson(res, 200, { ok: true, caption, delivered: receipt.delivered });
+          return;
+        }
+
+        if (pathname === '/api/seat/select') {
+          if (typeof body.listenerId !== 'string' || typeof body.seatId !== 'string') {
+            throw new Error('body requires { listenerId: string, seatId: string }');
+          }
+          const seatSession = hub.selectSeat(body.listenerId, body.seatId);
+          // Re-deliver captions that completed before this listener joined,
+          // registering them on the fresh session so they can be replayed.
+          const backfill = hub.deliverVisible(seatSession.boardId);
+          sendJson(res, 200, {
+            ok: true,
+            seatId: seatSession.seatId,
+            boardId: seatSession.boardId,
+            backfilled: backfill.filter((r) => r.delivered.length > 0).map((r) => r.captionId),
+          });
+          return;
+        }
+
+        if (pathname === '/api/seat/leave') {
+          if (typeof body.listenerId !== 'string') throw new Error('body.listenerId required');
+          sendJson(res, 200, { ok: true, summary: hub.disconnect(body.listenerId) });
+          return;
+        }
+
+        if (pathname === '/api/narration/poll') {
+          sendJson(res, 200, { ok: true, started: hub.pollAll(Date.now()) });
+          return;
+        }
+
+        if (pathname === '/api/narration/replay') {
+          if (typeof body.listenerId !== 'string' || typeof body.captionId !== 'string') {
+            throw new Error('body requires { listenerId, captionId }');
+          }
+          const seatSession = hub.sessionOf(body.listenerId);
+          if (!seatSession) throw new Error(`no active seat session for listener ${body.listenerId}`);
+          sendJson(res, 200, { ok: true, audit: seatSession.auditVerbatim(body.captionId) });
+          return;
+        }
+
+        if (pathname === '/api/narration/compile') {
+          if (typeof body.text !== 'string') throw new Error('body.text must be a string');
+          sendJson(res, 200, { ok: true, analysis: analyzeCaption(body.text) });
           return;
         }
 

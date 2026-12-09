@@ -121,6 +121,70 @@ describe('HTTP server + API', () => {
     assert.equal(r.json.match, true);
   });
 
+  test('caption narration strips internal params, keeps quotes, and delivers per seat', async () => {
+    const params = '{"action":"move","target":"circle","dx":-160,"dy":0,"pendingId":"p1"}';
+    const raw = `图注：调用工具 playDemo，写着"把圆移到左边"，${params} 结束。`;
+    const seats = await getJson('/api/seats');
+    assert.equal(seats.json.seats.length, 2);
+
+    const sel = await postJson('/api/seat/select', { listenerId: 'user-1', seatId: 'seat-board-alt' });
+    assert.equal(sel.json.ok, true);
+    assert.equal(sel.json.boardId, 'board-alt');
+    assert.ok(Array.isArray(sel.json.backfilled));
+
+    const chunks = [raw.slice(0, 6), raw.slice(6)];
+    for (const chunk of chunks) {
+      const r = await postJson('/api/caption/chunk', { boardId: 'board-alt', captionId: 'c1', chunk });
+      assert.equal(r.json.visible, false, 'caption must not be visible while streaming');
+    }
+    const fin = await postJson('/api/caption/finish', { boardId: 'board-alt', captionId: 'c1' });
+    assert.equal(fin.json.caption.visible, true);
+    assert.ok(!fin.json.caption.spoken.includes('"action"'));
+    assert.ok(fin.json.caption.spoken.includes('"把圆移到左边"'));
+    assert.deepEqual(fin.json.delivered.map((d) => d.listenerId), ['user-1']);
+
+    const poll = await postJson('/api/narration/poll', {});
+    assert.equal(poll.json.started.length, 1);
+
+    const replay = await postJson('/api/narration/replay', { listenerId: 'user-1', captionId: 'c1' });
+    assert.equal(replay.json.audit.matchesScript, true);
+    assert.equal(replay.json.audit.quotedIntact, true);
+    assert.equal(replay.json.audit.audible, fin.json.caption.spoken);
+
+    // Switching seats disconnects the previous session cleanly.
+    const before = await getJson('/api/seats');
+    const previous = before.json.listeners.find((l) => l.listenerId === 'user-1');
+    assert.equal(previous.alive, true);
+    await postJson('/api/seat/select', { listenerId: 'user-1', seatId: 'seat-board-main' });
+    const replayOld = await postJson('/api/narration/replay', { listenerId: 'user-1', captionId: 'c1' });
+    assert.equal(replayOld.json.ok, false, 'old caption must not be replayable after a seat switch');
+
+    // An unbalanced caption is withheld from narration.
+    await postJson('/api/caption/chunk', { boardId: 'board-main', captionId: 'half', chunk: '写着"还没写完' });
+    const half = await postJson('/api/caption/finish', { boardId: 'board-main', captionId: 'half' });
+    assert.equal(half.json.caption.visible, false);
+    assert.equal(half.json.delivered.length, 0);
+    await postJson('/api/seat/leave', { listenerId: 'user-1' });
+  });
+
+  test('a listener joining after a caption completed is backfilled with it', async () => {
+    // Register a balanced caption on board-main, then join and expect backfill.
+    for (const chunk of ['主画板图注：', '"完整句子"']) {
+      await postJson('/api/caption/chunk', { boardId: 'board-main', captionId: 'ready-1', chunk });
+    }
+    const fin = await postJson('/api/caption/finish', { boardId: 'board-main', captionId: 'ready-1' });
+    assert.equal(fin.json.caption.visible, true);
+    assert.equal(fin.json.delivered.length, 0, 'no listener yet on board-main');
+
+    const sel = await postJson('/api/seat/select', { listenerId: 'late', seatId: 'seat-board-main' });
+    assert.ok(sel.json.backfilled.includes('ready-1'), JSON.stringify(sel.json.backfilled));
+    const poll = await postJson('/api/narration/poll', {});
+    assert.equal(poll.json.started.length, 1);
+    const replay = await postJson('/api/narration/replay', { listenerId: 'late', captionId: 'ready-1' });
+    assert.equal(replay.json.audit.matchesScript, true);
+    await postJson('/api/seat/leave', { listenerId: 'late' });
+  });
+
   test('unknown api routes and bad bodies return structured errors', async () => {
     const missing = await postJson('/api/note/chunk', { noteId: 'x' });
     assert.equal(missing.status, 400);
