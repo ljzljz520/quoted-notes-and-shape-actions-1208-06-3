@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='12' cy='16' r='7' fill='%233b82f6'/%3E%3Crect x='17' y='9' width='11' height='14' rx='2' fill='%23f59e0b'/%3E%3C/svg%3E" />
+  <title>便笺白板编辑器 · 流式正文与已确认移动回放</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="26" height="26"><circle cx="12" cy="16" r="7" fill="#3b82f6"/><rect x="17" y="9" width="11" height="14" rx="2" fill="#f59e0b"/></svg>
+      </span>
+      <div>
+        <h1>便笺白板编辑器</h1>
+        <p class="subtitle">便笺正文增量到达 · 图形移动仅在单独确认后生效 · 历史可回放</p>
+      </div>
+    </div>
+    <div class="badges" aria-live="polite">
+      <span class="badge" id="badge-history">历史动作 0</span>
+      <span class="badge" id="badge-pending">待确认 0</span>
+      <span class="badge badge-state" id="badge-parser">引语状态：空闲</span>
+      <span class="badge badge-matrix" id="badge-matrix">400 组引语校验检测中…</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card board-card">
+      <div class="card-head">
+        <h2>白板</h2>
+        <div class="card-actions">
+          <button class="btn" id="btn-replay" type="button">回放全部移动</button>
+          <button class="btn" id="btn-step" type="button">单步回放</button>
+          <button class="btn btn-ghost" id="btn-reset-board" type="button">复位白板</button>
+        </div>
+      </div>
+      <div class="canvas-wrap">
+        <svg id="board" viewBox="0 0 960 520" role="img" aria-label="白板画布，包含圆和方块">
+          <defs>
+            <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+              <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#e5e7eb" stroke-width="1"/>
+            </pattern>
+          </defs>
+          <rect x="0" y="0" width="960" height="520" fill="#fbfdff"/>
+          <rect x="0" y="0" width="960" height="520" fill="url(#grid)"/>
+          <g id="shape-layer"></g>
+          <g id="replay-layer"></g>
+        </svg>
+        <div class="replay-hud" id="replay-hud" hidden></div>
+      </div>
+
+      <div class="action-composer">
+        <div class="composer-row">
+          <label>目标
+            <select id="call-target">
+              <option value="circle">圆（circle）</option>
+              <option value="rect">方块（rect）</option>
+            </select>
+          </label>
+          <div class="dir-pad" rolegroup="group" aria-label="移动方向">
+            <button class="btn dir" data-dir="left" type="button">← 左</button>
+            <button class="btn dir" data-dir="up" type="button">↑ 上</button>
+            <button class="btn dir" data-dir="down" type="button">↓ 下</button>
+            <button class="btn dir" data-dir="right" type="button">右 →</button>
+          </div>
+          <label>距离
+            <input id="call-distance" type="number" min="1" max="600" step="10" value="160" />
+          </label>
+          <button class="btn btn-primary" id="btn-send-call" type="button">发送移动调用（待确认）</button>
+        </div>
+        <p class="hint">提示：方向按钮会把调用送入“待确认”队列；圆的位置只在点击“确认执行”后改变。</p>
+        <div class="pending-list" id="pending-list" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="card note-card">
+      <div class="card-head">
+        <h2>便笺正文（流式）</h2>
+        <div class="card-actions">
+          <button class="btn btn-primary" id="btn-play-demo" type="button">播放示例便笺</button>
+          <button class="btn btn-ghost" id="btn-clear-note" type="button">清空便笺</button>
+        </div>
+      </div>
+      <div class="note-toolbar">
+        <span class="parser-line" id="parser-line">尚未接收正文</span>
+        <span class="note-check" id="note-check"></span>
+      </div>
+      <div class="note-body" id="note-body" aria-live="polite">
+        <div class="note-placeholder">点击“播放示例便笺”，文字将按分包增量出现；其中“把圆移到左边”只是动作字段例句，会原样保留。</div>
+      </div>
+      <div class="matrix-panel">
+        <div class="matrix-head">
+          <h3>400 组普通 / 嵌套引语 · 反斜线前后分包</h3>
+          <button class="btn btn-small" id="btn-run-matrix" type="button">重新校验</button>
+        </div>
+        <div class="matrix-result" id="matrix-result">等待校验结果…</div>
+      </div>
+    </section>
+
+    <section class="card history-card">
+      <div class="card-head"><h2>已确认移动历史</h2><span class="hint" id="history-count-label"></span></div>
+      <ol class="history-list" id="history-list">
+        <li class="empty">尚无已确认的图形移动。</li>
+      </ol>
+      <div class="event-log">
+        <h3>事件流</h3>
+        <ul id="event-log"></ul>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

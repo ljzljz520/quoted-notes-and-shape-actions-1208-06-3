@@ -1,0 +1,18 @@
+{
+  "name": "whiteboard-note-editor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Whiteboard editor that receives streaming note text and separately confirmed graphic moves, with a 400-group quote/backslash packet matrix.",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "verify": "node scripts/verify.mjs",
+    "bench": "node scripts/bench-throughput.mjs",
+    "gen:fixture": "node scripts/generate-fixture.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
